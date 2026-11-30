@@ -59,3 +59,10 @@ I (...) DIAG: approvals.snapshot total=<要素数> pending=<件数>
 ## ゴー／ノーゴー基準（事前に合意済み）
 
 メインチャットの承認が、プッシュ10秒以内またはポーリング60秒以内に検知でき、解決で消えること。U2 が限定的なら通知専用でも不成立として SDK 経路を終了する。
+
+## 実測結果（2026-12-01、diag9）
+
+- B1：達成。opening snapshot で `pending=0 recent=10`（行は 105,548 bytes、recent_approvals の履歴込み）。
+- snapshot の実形式（diag8 の構造ダンプで確定）：`payload.pending_approvals`（配列）と `payload.recent_approvals`（配列）。pending 件数は pending_approvals の要素数。当初想定の `payload.approvals` は存在しなかった。
+- 転送の前提（diag7 で解決）：16,424 bytes 級のフレームを受けるため、受信バッファ 17,408 を rx/tf 共有（インプレース復号）で2本に抑えた構成が必須。セッションバッファのプールは 48,160 bytes。
+- B2（第1回、GitHub プッシュの承認）：承認発生で新しい snapshot が再接続なしに届き `pending=1`、承認後に `pending=0` の snapshot も届いた。**U1＝プッシュ再送あり、が確定**。保留ウィンドウが約9秒と短く、遅延の切り分けは第2回で実施する。
