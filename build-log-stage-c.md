@@ -131,3 +131,92 @@
   1. 保留ゼロではバナーが出ないこと。
   2. 承認を発生させると、バナー位置に**赤帯**＋白文字で `PENDING: 1` が出ること（写真で色を確認できると確実）。
   3. 承認を解消するとバナーが消えること。
+
+## display2 実機確認（2026-12-01）
+- 写真09-pending-banner-red.jpg：赤帯＋白文字「PENDING: 1」を確認。色参照（写真08）で確定した BGR 順序への対処（このバックエンドのみ格納値 0x1F00 を直接指定）が実機で正しく効いた。
+- 段階Cの画面表示はこれで完了。残る段階C項目はブザー（本人の決定で保留中）とスヌーズ用ボタン・通知ポリシー。
+
+## touchprobe：タッチ版判別の診断ビルド
+
+### 目的と設計根拠
+
+- 目的：実機 ESP32-2432S024 のタッチ版（R版＝抵抗膜 XPT2046／C版＝静電容量 CST816S・CST820／N版＝タッチなし）を判別する。スヌーズ入力は「タップした事実」だけでよいので、座標は読まず押下信号だけを監視する（調査の詳細は `research/stage-c-touch-snooze.md` 案A）。
+- 対象は esp32-2432s024 バックエンドのみ。変更は `sdk/esp32/main/led_status.c` に閉じている（プローブ本体は `CONFIG_HOMEHUB_LED_BACKEND_ESP32_2432S024_ILI9341` ガード内。他バックエンド向けには i2c_master.h の include が増えるだけで挙動不変）。approval_watch と保留バナー（PENDING 表示）は従来どおり動作する。
+
+### ピン割り当て
+
+| 信号 | GPIO | 設定 | 備考 |
+|---|---|---|---|
+| C版 RST | 25 | 出力、通常 High | 起動時に Low 10ms→High→60ms 待ちのパルスを出してから I2C を試す。R/N 版では未接続のため無害 |
+| C版 SDA | 33 | I2C（ポート0、内部プルアップ有効） | R版では XPT2046 の CS だが、SPI クロックを送らない限りチップは反応しない。バスは常駐させ、プルアップが CS を非選択に保つ |
+| C版 SCL | 32 | I2C | R/N 版では未接続 |
+| C版 INT | 21 | 入力、内部プルアップ有効 | アクティブ Low（オープンドレイン）。R/N 版では未接続の通常 GPIO |
+| R版 PENIRQ | 36 | 入力、プル設定なし | **GPIO36 は入力専用で内部プルアップ／プルダウンが無い**ため、基板側プルアップ前提でそのまま読む（コードにコメント明記）。通常 High、押下で Low |
+
+- 競合チェック：GPIO 21／25／32／33／36 は現行 024 ファームウェアで未使用（使用中は LCD 系・BL27・BOOT0 のみ）。LCD SPI バスは変更なし（PENIRQ だけなら MISO=12 の追加も不要）。
+
+### 判定ロジック
+
+1. 起動時（表示初期化の直後、専用タスク `touch_probe`、優先度1）：RST パルス→I2C アドレス **0x15** をプローブ（最大3回、間隔200ms）。ACK があれば **C版候補**（verdict=CAP で確定扱い）。
+2. PENIRQ(36) と INT(21) を 50ms 周期でポーリングし、3回連続で同じ値になったら確定値とする（デバウンス 150ms。C/N 版では PENIRQ が未接続でフローティングになり得るため、瞬時変化では判定しない）。
+3. verdict の決定：I2C ACK あり→`CAP`。ACK なしで PENIRQ が一度でも Low になったら→`RES`（R版候補、ラッチ）。どちらも無ければ→`---`（未検出）。
+4. 押下状態：PENIRQ=Low または INT=Low で `PRESS`。
+5. ログ：状態が変化するたびに DIAG タグで出す。起動時はスキャン結果（`touch probe: i2c 0x15 ACK -> capacitive (C) candidate` または `no ACK`）と両ピンの初期値（`touch probe: initial PENIRQ(36)=x INT(21)=x`）を別途出す。遷移時は `touch probe: PENIRQ(36)=x INT(21)=x PRESSED/released verdict=...`。
+
+### 画面表示の設計
+
+- 場所：上部バー（y0..9）とタイトル（y22..37）の間の空き行 **y11..20（10行）**、接続ドット（x218..233、y6..21）を避けて **x0..211**。既存要素（上下バー、ドット、タイトル、アニメーション y42..277、保留バナー y282..305）のどれとも重ならない（static_assert でタイトルとの非重なりを保証）。
+- 内容：pixel_font 1倍・左寄せで1行 `TCH:<判定> <押下> 36:<H/L> 21:<H/L>`（例：`TCH:CAP PRESS 36:H 21:L`、`TCH:--- UP 36:H 21:H`）。通常は白文字／黒背景、**押下中は緑背景／黒文字に反転**するので、離れた場所からでも押下が目視できる。緑・白・黒はこのパネルの BGR 入れ替わり（display2 の色問題）の影響を受けない色だけを選んだ。
+- 描画方式：専用バッファ（212×10）＋`s_lcd_lock` で描く（画像描画と同じ流儀。`s_bar_buf` は LED タスク専有なので使わない）。画像表示中はスキップし、アニメーション復帰後に再描画する。保留バナーの dirty 描画経路には一切触れていない。
+
+### ビルド・検証
+
+- コマンド：`cd sdk/esp32 && IDF_PATH=$HOME/workspace/PARATAP_MuseGadgetNotify/esp-idf tools/board.sh esp32-2432s024 build`
+- 結果：**成功**（exit 0）。「No SDK token」警告は想定内。sdkconfig は display2 から不変。
+- 混入確認：strings で `touch probe:` を含む DIAG ログ文字列3件、`PENDING: %d` 1件、DIAG の `approvals.snapshot pending=%u recent=%u` 1件を確認（プローブ追加とバナー・購読の残置を両立）。
+- 成果物：`firmware/stage-c-touchprobe/muse-gadget.bin`（1,708,032 bytes、md5 `2941a42c10626a8d5c87d2b6cf2f2f8d`、署名済み）。display2（md5 `b4aaecf7...`）と異なることを確認済み。過去の成果物は上書きしていない。
+- フラッシュはしていない。実機での確認手順：
+  1. アプリ単体書き込み（手順は従来どおり）→起動する。
+  2. 起動直後の画面上部（タイトル「Muse」の上）に出る1行表示 `TCH:...` を見る。あわせてシリアルログの `DIAG: touch probe:` で始まる2行（I2C スキャン結果と初期ピン値）を送る。
+  3. 画面を数秒間押し続け、その状態で画面表示（`PRESS` 表示と緑反転、`36:`／`21:` の H/L）を写真で撮るか文字で伝える。離した状態で `UP` に戻ることも確認する。
+  4. 返してもらう情報：①起動ログの DIAG 2行、②押したときの表示（写真可）、③離したときに表示が戻ったか。これで R／C／N の判定と「タッチ検出が実際に効くか」が確定する。
+  5. ついでに保留バナー（承認発生時の `PENDING: n` 赤帯）が従来どおり出ることも確認する。
+
+## touchprobe 実機結果（2026-12-01）：R版（抵抗膜）と確定
+- 起動時：`DIAG: touch probe: i2c 0x15 no ACK (bus: ok)`、`PENIRQ(36)=1 INT(21)=1 released verdict=---` → 静電容量コントローラなし。
+- 押下時：`PENIRQ(36)=0 INT(21)=1 PRESSED verdict=RES`、解放時：`PENIRQ(36)=1 released verdict=RES`（ラッチ維持）。
+- 結論：実機は R 版（XPT2046 抵抗膜）。PENIRQ（GPIO36）の監視だけでタップ検出ができ、座標ドライバなしでタッチスヌーズが実装可能。
+
+## snooze1：タッチスヌーズ入り本実装
+
+### 仕様（正本は docs/notification-policy.md）
+
+- 保留中は赤バナー「PENDING: n」を常時表示（display2 の挙動を継承）。
+- 保留中に画面をタップすると10分間のスヌーズ。スヌーズ中はバナー領域に暗色の帯＋白文字で「SNOOZED m:ss」（残り時間カウントダウン）を表示。
+- スヌーズ解除は3通り：①10分経過（時間切れ）、②pending が 0 になった（全解消）、③pending 件数が増えた（新規承認）。いずれも赤バナー表示へ戻る（②は帯自体が消える）。
+- pending=0 のときのタップは無視。スヌーズ中のタップも無視（延長・解除はしない）。
+
+### 実装設計（`sdk/esp32/main/led_status.c`、esp32-2432s024 のコードパスのみ）
+
+状態管理は既存の `s_alert_count` と同じ流儀に揃えた：共有状態は `s_mutex` ガード、描画は LED タスク専有（`s_bar_buf`）。
+
+- **状態遷移の置き場所**：スヌーズの残り時間消化と解除判定は LED タスク側の新関数 `led_alert_step(count, count_dirty)` に集約した。LED タスクは毎ループ（接続中は約200ms周期）この関数を呼び、「いま帯に何を出すべきか」（なし／PENDING／SNOOZED＋残り秒）を決めて、表示内容が変わったときだけ再描画する。カウントダウンは残り秒が変わるたび（＝1秒ごと）に再描画される。従来の `s_alert_dirty` 消費は `count_dirty` としてこの関数に取り込み、画像表示からの復帰時（show_animation の re-dirty）も従来どおり再描画される。
+- **スヌーズ状態**：`s_snooze_until_us`（esp_timer 時刻、0＝スヌーズなし）と `s_snooze_last_count`（前回ステップ時点の件数）を `s_mutex` ガードで保持。解除判定は step 内で「count==0 → 全解消」「count > last_count → 件数増加」「now >= until → 時間切れ」の順に評価し、理由を DIAG ログに残す。件数増加の基準を「スヌーズ開始時の件数」ではなく「前回ステップの件数」としたのは、保留が一部解消された後に新しい承認が来た場合（例：3→2→3）も新規到着として検出するため。
+- **タップ判定**：touchprobe の PENIRQ 監視を流用し、専用タスク `touch_snooze`（優先度1、50ms ポーリング＋3回一致＝150ms デバウンス）に置いた。150ms 以上安定した押下への遷移でタップ1回とし、押下が続く間は再発しない（解放→再押下が必要）。タップ処理 `snooze_on_tap()` は `s_mutex` 下で「pending=0 なら無視／スヌーズ中なら無視／それ以外は開始（期限＝現在＋600秒、last_count＝現在件数）」を判定し、開始・無視の両方を DIAG ログに残す。touchprobe の TCH デバッグ表示・I2C プローブ・INT/RST 監視は全て除去した（実機は R 版と確定済みのため PENIRQ のみ）。
+- **表示仕様**：描画は `led_hw_draw_alert()` を `led_hw_draw_banner(mode, count, remain_s)` に一般化。PENDING は従来どおり（このボードでは背景に実測済み格納値 0x1F00、文字は白）。SNOOZED は背景が暗グレー（lcd_px で {0x30,0x30,0x30}：等チャンネルなのでこのパネルの BGR 入れ替わりの影響を受けない）、文字は白、pixel_font 2倍で「SNOOZED m:ss」を中央表示。残り秒は切り上げで、開始直後は 10:00、最後は 0:01 まで表示して時間切れで赤バナーに戻る。
+- **変更範囲**：`led_status.c` のみ。他バックエンドの表示経路は step 関数が従来の dirty 描画と等価に振る舞い（スヌーズ部分は 024 ガード内）、approval_watch・購読・件数結線は無変更。
+
+### ビルド・検証
+
+- コマンド：`cd sdk/esp32 && IDF_PATH=$HOME/workspace/PARATAP_MuseGadgetNotify/esp-idf tools/board.sh esp32-2432s024 build`
+- 結果：**成功**（exit 0）。「No SDK token」警告は想定内。sdkconfig は display2／touchprobe から不変。
+- 混入確認：strings で `SNOOZED %d:%02d`（1件）、`PENDING: %d`（1件）、`snooze:` で始まる DIAG ログ6種（start／tap ignored×2／end×3理由）を確認。touchprobe の残滓（`touch probe:`、`TCH:%s`）は0件。購読の DIAG `approvals.snapshot pending=%u recent=%u` も残存（1件）。
+- 成果物：`firmware/stage-c-snooze1/muse-gadget.bin`（1,708,032 bytes、md5 `37b48f921dda83571a01d1f371034aef`、署名済み）。display2（md5 `b4aaecf7...`）・touchprobe（md5 `2941a42c...`）の双方と異なることを確認済み。過去の成果物は上書きしていない。
+- フラッシュはしていない。実機での確認手順：
+  1. アプリ単体書き込み（手順は従来どおり）→起動する。保留ゼロでは帯が出ないこと（従来どおり）。
+  2. **スヌーズ開始**：承認を発生させて赤帯「PENDING: 1」が出た状態で、画面をタップ（0.5秒ほどしっかり押して離す）する。帯が暗グレーの「SNOOZED 10:00」に切り替わり、ログに `DIAG: snooze: start (tap) pending=1 duration=600 s` が出ること。
+  3. **カウントダウン進行**：そのまま数十秒待ち、「SNOOZED 9:5x」のように残り時間が減っていくこと。スヌーズ中にもう一度タップしても表示が変わらず、ログに `snooze: tap ignored (already snoozed, ...)` が出ること（延長されない）。
+  4. **件数増加での即解除**：スヌーズ中にもう1件承認を発生させる（プッシュ等を2件分ける、または別の承認操作）。snapshot の到着とほぼ同時に赤帯「PENDING: 2」に戻り、ログに `snooze: end (pending increased to 2)` が出ること。
+  5. **解消での終了**：再度タップしてスヌーズに入ってから、保留を全て解消する。帯が消えて通常表示に戻り、ログに `snooze: end (all pending resolved)` が出ること。
+  6. **pending=0 でのタップ無視**：保留がない状態でタップし、表示が変わらず、ログに `snooze: tap ignored (no pending approvals)` が出ること。
+  7. **時間切れ（10分）**：その場で10分待てば、スヌーズ満了で赤帯に戻り、ログに `snooze: end (expired after 600 s)` が出ることを確認できる。待たない場合は後日、日常使用の中で「スヌーズしたまま放置した保留が約10分後に赤帯で再表示される」ことと上記ログで確認すればよい（他の項目と独立に後追い確認できる）。
