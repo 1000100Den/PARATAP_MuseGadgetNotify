@@ -5,9 +5,9 @@
 ## 準備
 
 1. アプリ単体書き込み（BOOTを押しながらUSB挿入でダウンロードモード）：
-   `py -m esptool --chip esp32 --port COM5 --baud 921600 write-flash 0x20000 muse-gadget.bin`
+   `py -m esptool --chip esp32 --port COMx --baud 921600 write-flash 0x20000 muse-gadget.bin`
 2. RSTで通常起動し、シリアルモニタを開く：
-   `py -m serial.tools.miniterm COM5 115200`
+   `py -m serial.tools.miniterm COMx 115200`
 3. 実測を始める前に、保留中の承認カードが無い状態にしておく（あれば先に承認／却下で解消する）。
 
 ## 起動直後の期待値（判定点1：常設購読が受理されるか）
