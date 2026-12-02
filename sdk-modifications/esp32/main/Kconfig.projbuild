@@ -699,6 +699,19 @@ menu "ESP32 Device SDK"
             bool "No status LED"
     endchoice
 
+    config HOMEHUB_LED_BACKEND_ESP32_2432S024_LANDSCAPE
+        bool "ESP32-2432S024 landscape orientation (320x240)"
+        depends on HOMEHUB_LED_BACKEND_ESP32_2432S024_ILI9341
+        default n
+        help
+            Rotate the ESP32-2432S024 status display 90 degrees to
+            320x240 landscape, so the avatar's left side faces the
+            board's USB-C edge. The animation is drawn at scale 2 so
+            the centred layout still fits the shorter panel height.
+            The board overlay sdkconfig.esp32-2432s024-landscape turns
+            this on; switching orientation means flashing the other
+            build.
+
     config HOMEHUB_LED_RGB_ORDER
         bool "Addressable LED takes red first (RGB order)"
         depends on HOMEHUB_LED_BACKEND_DEVKIT_GPIO27

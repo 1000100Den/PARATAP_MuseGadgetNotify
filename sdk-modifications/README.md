@@ -32,6 +32,14 @@ changed, laid out at their upstream-relative paths.
   `esp32/main/Kconfig.projbuild`: new board profile for the ESP32-2432S024
   (240x320 ILI9341, backlight GPIO27), the 2.4" sibling of the upstream
   ESP32-2432S028 profile.
+- `esp32/devices/sdkconfig.esp32-2432s024-landscape`: landscape variant of
+  the profile above (board.sh stacks it after the portrait profile). It
+  only sets `HOMEHUB_LED_BACKEND_ESP32_2432S024_LANDSCAPE=y`, which makes
+  led_status.c drive the panel 320x240 via swap_xy so the avatar's left
+  side faces the USB-C edge, with the animation at scale 2 so the stock
+  centred layout still fits (see build-log-stage-f.md). Build it with
+  `tools/board.sh esp32-2432s024-landscape build`; switching orientation
+  means flashing the other build.
 - `esp32/main/approval_watch.c` / `.h` (new): a standing `/chat/subscribe`
   subscription (via the daemon request channel) that counts pending Muse
   approvals from `approvals.snapshot` events and derives a "Muse is

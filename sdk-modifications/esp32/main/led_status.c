@@ -206,10 +206,22 @@ _Static_assert((OLED_LINES - 1) * OLED_LINE_H + PIXEL_FONT_HEIGHT <= OLED_HEIGHT
 #define LCD_PIN_RST      -1
 #define LCD_PIN_BL       27
 #define LCD_PCLK_HZ      (40 * 1000 * 1000)
+#if CONFIG_HOMEHUB_LED_BACKEND_ESP32_2432S024_LANDSCAPE
+// Landscape (stage F): the panel is driven 320x240 via swap_xy (see
+// lcd_panel_init) so the avatar's left side faces the USB-C edge. The
+// animation scale drops to 2: at scale 3 the title row would collide
+// with the connected dot and the animation's bottom edge with the alert
+// banner (the static asserts in the layout section pin both), while
+// scale 2 clears every assert with the stock centred layout unchanged.
+#define LCD_H_RES        320
+#define LCD_V_RES        240
+#define LCD_ANIM_SCALE   2
+#else
 #define LCD_H_RES        240
 #define LCD_V_RES        320
-#define LCD_BAR_ROWS     10
 #define LCD_ANIM_SCALE   4
+#endif
+#define LCD_BAR_ROWS     10
 #define LCD_DOT_MARGIN   6
 // Draw buffers are sent by SPI DMA.
 #define LCD_BUF_CAPS     MALLOC_CAP_DMA
@@ -1015,7 +1027,7 @@ static void led_hw_draw_banner(int mode, int count, int remain_s) {
 // flag so the row comes back with the animation.
 #define LCD_WORKING_Y   (LCD_BAR_ROWS + 1)
 #define LCD_WORKING_H   10
-#define LCD_WORKING_W   212   /* dot starts at LCD_DOT_X = 218 */
+#define LCD_WORKING_W   (LCD_DOT_X - 6)   /* strip stops short of the dot */
 
 static void led_hw_draw_working(bool show) {
     if (!s_panel) return;
@@ -1277,7 +1289,16 @@ static esp_err_t lcd_panel_init(void) {
     // This glass needs the column order mirrored (MADCTL MX=1) to match the
     // orientation TFT_eSPI uses; without it the image is flipped left-right
     // (e.g. the connected dot lands top-left instead of top-right).
+#if CONFIG_HOMEHUB_LED_BACKEND_ESP32_2432S024_LANDSCAPE
+    // Landscape (stage F): exchange rows/columns, then mirror both axes so
+    // the avatar's left side faces the USB-C edge. If a unit instead shows
+    // the avatar's right side toward USB-C, swap the mirror call below for
+    // esp_lcd_panel_mirror(s_panel, true, false).
+    if (err == ESP_OK) err = esp_lcd_panel_swap_xy(s_panel, true);
+    if (err == ESP_OK) err = esp_lcd_panel_mirror(s_panel, false, true);
+#else
     if (err == ESP_OK) err = esp_lcd_panel_mirror(s_panel, true, false);
+#endif
 #else
     if (err == ESP_OK) err = esp_lcd_panel_invert_color(s_panel, true);
     if (err == ESP_OK) err = esp_lcd_panel_set_gap(s_panel, LCD_X_GAP, 0);
