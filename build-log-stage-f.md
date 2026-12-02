@@ -49,4 +49,5 @@ SCALE 2 では実アセットでのモック描画でも構成が均衡し、実
 
 - 1回目（landscape1、mirror (false, true)）：**鏡像化**。全ての文字が反転し、アバターの右側がポート側、ドットは左上に出た。swap_xy 有効時に混合ペア（(false, true) や (true, false)）を使うと全体が鏡像になることが判明。読み取り可能なペアは (false, false) と (true, true) の2通りだけ（互いに180°違い）。
 - 2回目（landscape2、mirror (false, false)、md5 `7eae6e5f…`）：文字は正しく読めるが、アバターの**右側**が USB-C 側（期待値と逆）。
-- 結論：正解は **landscape3（mirror (true, true)）**、md5 `0d6dd8b7dfe91c8c9394f8964c4732fc`。ソースはこの組み合わせで確定。landscape3 の書き込み結果と項目2・3の確認は継続中。
+- 結論：正解は **landscape3（mirror (true, true)）**、md5 `0d6dd8b7dfe91c8c9394f8964c4732fc`。ソースはこの組み合わせで確定。
+- 3回目（landscape3）：アバターの左側が USB-C 側（期待値どおり）。名前・ドット・WORKING・PENDING の位置と表示は正常、スヌーズも正常動作。承認を60秒間隔で2件発生させるテストで **PENDING: 2 への増加も確認**。以上で項目1〜3は全て合格し、段階Fは完了。
