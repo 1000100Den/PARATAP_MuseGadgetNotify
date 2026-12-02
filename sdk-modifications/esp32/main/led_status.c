@@ -1290,12 +1290,15 @@ static esp_err_t lcd_panel_init(void) {
     // orientation TFT_eSPI uses; without it the image is flipped left-right
     // (e.g. the connected dot lands top-left instead of top-right).
 #if CONFIG_HOMEHUB_LED_BACKEND_ESP32_2432S024_LANDSCAPE
-    // Landscape (stage F): exchange rows/columns, then mirror both axes so
-    // the avatar's left side faces the USB-C edge. If a unit instead shows
-    // the avatar's right side toward USB-C, swap the mirror call below for
-    // esp_lcd_panel_mirror(s_panel, true, false).
+    // Landscape (stage F): exchange rows/columns, then mirror. With
+    // swap_xy on, the mirror pair must be (false, false) or (true, true)
+    // for the image to stay readable: a mixed pair such as (false, true)
+    // mirrors the whole image (all text reversed), as the first on-device
+    // check showed. Of the two readable pairs, (true, true) is the one
+    // that puts the avatar's left side toward USB-C (verified on device,
+    // 2026-12-02); (false, false) faces the avatar's right side there.
     if (err == ESP_OK) err = esp_lcd_panel_swap_xy(s_panel, true);
-    if (err == ESP_OK) err = esp_lcd_panel_mirror(s_panel, false, true);
+    if (err == ESP_OK) err = esp_lcd_panel_mirror(s_panel, true, true);
 #else
     if (err == ESP_OK) err = esp_lcd_panel_mirror(s_panel, true, false);
 #endif

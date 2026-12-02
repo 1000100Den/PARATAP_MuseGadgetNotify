@@ -25,7 +25,7 @@ SCALE 2 では実アセットでのモック描画でも構成が均衡し、実
 - `esp32/main/Kconfig.projbuild`：bool `HOMEHUB_LED_BACKEND_ESP32_2432S024_LANDSCAPE`（default n、024 バックエンドに depends）を choice の後ろに追加。
 - `esp32/main/led_status.c`：
   - 024 定義ブロック：LANDSCAPE 時は `LCD_H_RES 320／LCD_V_RES 240／LCD_ANIM_SCALE 2`、それ以外は従来の `240／320／4`。
-  - `lcd_panel_init`：LANDSCAPE 時のみ `esp_lcd_panel_swap_xy(true)` ＋ `esp_lcd_panel_mirror(false, true)`（024 ガード内。CYD・縦には漏れない）。逆向きだった場合は mirror を `(true, false)` に差し替える1行で直せる旨をコメントに明記。
+  - `lcd_panel_init`：LANDSCAPE 時のみ `esp_lcd_panel_swap_xy(true)` ＋ `esp_lcd_panel_mirror(true, true)`（024 ガード内。CYD・縦には漏れない）。組み合わせの確定経緯は下記の実機確認を参照。
   - `LCD_WORKING_W`：固定値 212 から `(LCD_DOT_X - 6)` へ導出化。縦では 212 と一致（不変）、横では 300。
 - `esp32/tools/board.sh`：新ケース `esp32-2432s024-landscape`、usage コメント2行追加と sed 範囲の拡張。
 - `esp32/devices/sdkconfig.esp32-2432s024-landscape`（新規）：`CONFIG_HOMEHUB_LED_BACKEND_ESP32_2432S024_LANDSCAPE=y` のみ。
@@ -44,3 +44,9 @@ SCALE 2 では実アセットでのモック描画でも構成が均衡し、実
 1. **回転方向**：アバターの**左側**が USB-C ポート側を向くこと（期待値）。逆（右側がポート側）だった場合は mirror の組み合わせを差し替えて再ビルドする。
 2. 表示要素：名前がアバターの上、接続ドットが右上、WORKING が上部、PENDING 帯が下部に出ること。アバターのアニメーションが SCALE 2 で中央に表示されること。
 3. 回帰：タップでスヌーズ（10分）・件数増加で解除・全解消で消灯が従来どおり動くこと。縦に戻す場合は従来の working1（または縦ビルド）のアプリ書き換えで戻ること。
+
+### 実機確認の経過（2026-12-02）
+
+- 1回目（landscape1、mirror (false, true)）：**鏡像化**。全ての文字が反転し、アバターの右側がポート側、ドットは左上に出た。swap_xy 有効時に混合ペア（(false, true) や (true, false)）を使うと全体が鏡像になることが判明。読み取り可能なペアは (false, false) と (true, true) の2通りだけ（互いに180°違い）。
+- 2回目（landscape2、mirror (false, false)、md5 `7eae6e5f…`）：文字は正しく読めるが、アバターの**右側**が USB-C 側（期待値と逆）。
+- 結論：正解は **landscape3（mirror (true, true)）**、md5 `0d6dd8b7dfe91c8c9394f8964c4732fc`。ソースはこの組み合わせで確定。landscape3 の書き込み結果と項目2・3の確認は継続中。
