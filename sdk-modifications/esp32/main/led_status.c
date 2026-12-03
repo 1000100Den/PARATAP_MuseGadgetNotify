@@ -372,10 +372,12 @@ static bool s_title_dirty = false;
 // LED task draws it (display backends).
 static int s_alert_count = 0;
 static bool s_alert_dirty = false;
-// Agent-busy flag requested by led_status_set_agent_busy(); the LED task
+// Agent state requested by led_status_set_agent_state(); the LED task
 // draws it (the ESP32-2432S024 backend).
-static bool s_agent_busy = false;
-static bool s_agent_busy_dirty = false;
+static bool s_agent_main = false;
+static bool s_agent_side = false;
+static led_agent_phase_t s_agent_phase = LED_AGENT_PHASE_NONE;
+static bool s_agent_state_dirty = false;
 #if CONFIG_HOMEHUB_VOICE
 // How long the volume stays up after the dial stops.
 #define VOICE_VOLUME_MS 1500
@@ -942,17 +944,41 @@ static void led_hw_set_title(const char *text) {
 }
 
 // Draw the alert banner in the free rows under the animation: the
+// Format an elapsed time as m:ss, or h:mm:ss from one hour up (the same
+// shape as the snooze countdown). Shared by the banner and the working
+// strip.
+static void led_format_elapsed(char *buf, size_t cap, int elapsed_s) {
+    if (elapsed_s < 0) elapsed_s = 0;
+    if (elapsed_s > 359999) elapsed_s = 359999;   /* 99:59:59 */
+    int h = elapsed_s / 3600;
+    int m = (elapsed_s / 60) % 60;
+    int s = elapsed_s % 60;
+    if (h > 0) {
+        snprintf(buf, cap, "%d:%02d:%02d", h, m, s);
+    } else {
+        snprintf(buf, cap, "%d:%02d", m, s);
+    }
+}
+
 // pending-approval banner ("PENDING: n" in white on red), the snooze
 // countdown ("SNOOZED m:ss" in white on dark grey) while a snooze runs,
 // or an erase (back to black) when there is nothing to show.
 // Uses s_bar_buf: LED task only, like the title. Skipped while an image is
 // shown; led_status_show_animation() re-dirties the count so the banner
 // comes back with the animation.
-static void led_hw_draw_banner(int mode, int count, int remain_s) {
+static void led_hw_draw_banner(int mode, int count, int remain_s,
+                               int elapsed_s) {
     if (!s_panel) return;
-    char text[24] = "";
+    char text[32] = "";
     if (mode == BANNER_PENDING) {
-        snprintf(text, sizeof(text), "PENDING: %d", count);
+        if (elapsed_s >= 0) {
+            // Stage H: the backlog's age rides along with the count.
+            char el[12];
+            led_format_elapsed(el, sizeof(el), elapsed_s);
+            snprintf(text, sizeof(text), "PENDING: %d +%s", count, el);
+        } else {
+            snprintf(text, sizeof(text), "PENDING: %d", count);
+        }
     } else if (mode == BANNER_SNOOZED) {
         snprintf(text, sizeof(text), "SNOOZED %d:%02d",
                  remain_s / 60, remain_s % 60);
@@ -1018,23 +1044,26 @@ static void led_hw_draw_banner(int mode, int count, int remain_s) {
 }
 
 #if CONFIG_HOMEHUB_LED_BACKEND_ESP32_2432S024_ILI9341
-// Working indicator (stage E): "WORKING" in white pixel font (scale 1) in
-// the free rows right under the top status bar, while Muse is working
-// (led_status_set_agent_busy()). The strip stops short of the connected
+// Working indicator (stage E; stage H adds the phase, the source and
+// the elapsed time): a line of white pixel font (scale 1) in the free
+// rows right under the top status bar, while Muse is working
+// (led_status_set_agent_state()). The text is the main session's phase
+// word (or "SIDE" when only another session is running; "+SIDE" is
+// appended when both are), a space, and the busy period's age, m:ss
+// (h:mm:ss from one hour up). The strip stops short of the connected
 // dot (x from LCD_DOT_X on), which shares these rows on the right.
 // Uses s_bar_buf: LED task only, like the title and the banner. Skipped
 // while an image is shown; led_status_show_animation() re-dirties the
-// flag so the row comes back with the animation.
+// state so the row comes back with the animation.
 #define LCD_WORKING_Y   (LCD_BAR_ROWS + 1)
 #define LCD_WORKING_H   10
 #define LCD_WORKING_W   (LCD_DOT_X - 6)   /* strip stops short of the dot */
 
-static void led_hw_draw_working(bool show) {
+static void led_hw_draw_working(const char *text) {
     if (!s_panel) return;
-    const char *text = "WORKING";
     const int adv = PIXEL_FONT_WIDTH + 1;
-    int n = (int)strlen(text);
-    int w = n * adv - 1;
+    int n = text ? (int)strlen(text) : 0;
+    int w = n > 0 ? n * adv - 1 : 0;
     int x0 = (LCD_WORKING_W - w) / 2;
     int y0 = (LCD_WORKING_H - PIXEL_FONT_HEIGHT) / 2;
     uint16_t fg = lcd_px((rgb_t){0xff, 0xff, 0xff});   /* white: swap-proof */
@@ -1045,7 +1074,7 @@ static void led_hw_draw_working(bool show) {
         for (int x = 0; x < LCD_WORKING_W; x++) {
             int fx = x - x0;
             bool on = false;
-            if (show && fy >= 0 && fy < PIXEL_FONT_HEIGHT && fx >= 0 && fx < w) {
+            if (n > 0 && fy >= 0 && fy < PIXEL_FONT_HEIGHT && fx >= 0 && fx < w) {
                 int col = fx / adv;
                 int gx = fx % adv;
                 unsigned char ch = (unsigned char)text[col];
@@ -1064,15 +1093,51 @@ static void led_hw_draw_working(bool show) {
     xSemaphoreGive(s_lcd_lock);
 }
 
-// What the working row currently shows (LED task only).
-static bool s_working_shown = false;
+static const char *led_phase_word(led_agent_phase_t phase) {
+    switch (phase) {
+        case LED_AGENT_PHASE_REPLYING:    return "REPLYING";
+        case LED_AGENT_PHASE_THINKING:    return "THINKING";
+        case LED_AGENT_PHASE_RESEARCHING: return "RESEARCHING";
+        case LED_AGENT_PHASE_PLANNING:    return "PLANNING";
+        case LED_AGENT_PHASE_PROCESSING:  return "PROCESSING";
+        case LED_AGENT_PHASE_GENERATING:  return "GENERATING";
+        case LED_AGENT_PHASE_EXECUTING:   return "EXECUTING";
+        case LED_AGENT_PHASE_LISTENING:   return "LISTENING";
+        case LED_AGENT_PHASE_SPEAKING:    return "SPEAKING";
+        default:                          return "WORKING";
+    }
+}
 
-// LED task, once per loop: redraw the working row exactly when the
-// requested flag and the drawn state part ways.
-static void led_working_step(bool busy, bool busy_dirty) {
-    if (!busy_dirty && busy == s_working_shown) return;
-    led_hw_draw_working(busy);
-    s_working_shown = busy;
+// What the working row currently shows (LED task only): the drawn text,
+// and when the current busy period began (esp_timer us; 0 = not busy).
+static char s_working_text[32] = "";
+static int64_t s_busy_since_us = 0;
+
+// LED task, once per loop: compose the working row's text from the agent
+// state and redraw exactly when the visible text changes. The elapsed
+// second ticking over is such a change, so while busy the row updates
+// once a second.
+static void led_working_step(bool main_busy, bool side_busy,
+                             led_agent_phase_t phase, bool state_dirty) {
+    char text[32] = "";
+    int64_t now = esp_timer_get_time();
+    if (main_busy || side_busy) {
+        if (s_busy_since_us == 0) s_busy_since_us = now;
+        char el[12];
+        led_format_elapsed(el, sizeof(el),
+                           (int)((now - s_busy_since_us) / 1000000));
+        if (main_busy) {
+            snprintf(text, sizeof(text), "%s%s %s", led_phase_word(phase),
+                     side_busy ? "+SIDE" : "", el);
+        } else {
+            snprintf(text, sizeof(text), "SIDE %s", el);
+        }
+    } else {
+        s_busy_since_us = 0;
+    }
+    if (!state_dirty && strcmp(text, s_working_text) == 0) return;
+    led_hw_draw_working(text);
+    snprintf(s_working_text, sizeof(s_working_text), "%s", text);
 }
 #endif
 
@@ -1086,6 +1151,9 @@ static void led_working_step(bool busy, bool busy_dirty) {
 #define SNOOZE_DURATION_S 600
 static int64_t s_snooze_until_us = 0;   // esp_timer time; 0 = not snoozing
 static int s_snooze_last_count = 0;
+// When the pending count first rose above zero (stage H: the banner
+// shows the backlog's age next to the count). LED task only.
+static int64_t s_pending_since_us = 0;
 #endif
 
 // What the alert strip currently shows (LED task only), so a redraw
@@ -1093,6 +1161,7 @@ static int s_snooze_last_count = 0;
 static int s_banner_mode = BANNER_NONE;
 static int s_banner_count = -1;
 static int s_banner_remain_s = -1;
+static int s_banner_elapsed_s = -1;
 
 // LED task, once per loop: decide what the alert strip should show and
 // redraw it on a change. On the ESP32-2432S024 this also runs the snooze
@@ -1103,7 +1172,21 @@ static int s_banner_remain_s = -1;
 static void led_alert_step(int count, bool count_dirty) {
     int mode = count > 0 ? BANNER_PENDING : BANNER_NONE;
     int remain_s = -1;
+    int elapsed_s = -1;
 #if CONFIG_HOMEHUB_LED_BACKEND_ESP32_2432S024_ILI9341
+    {
+        // Stage H: the age of the current backlog. Starts when the count
+        // first rises above zero and runs until every approval is
+        // resolved; a count change in between does not restart it (and
+        // it keeps running while the banner is snoozed).
+        int64_t now_us = esp_timer_get_time();
+        if (count > 0) {
+            if (s_pending_since_us == 0) s_pending_since_us = now_us;
+            elapsed_s = (int)((now_us - s_pending_since_us) / 1000000);
+        } else {
+            s_pending_since_us = 0;
+        }
+    }
     if (s_mutex) {
         int64_t now = esp_timer_get_time();
         xSemaphoreTake(s_mutex, portMAX_DELAY);
@@ -1129,12 +1212,14 @@ static void led_alert_step(int count, bool count_dirty) {
 #endif
     bool redraw = count_dirty || mode != s_banner_mode
         || (mode == BANNER_PENDING && count != s_banner_count)
+        || (mode == BANNER_PENDING && elapsed_s != s_banner_elapsed_s)
         || (mode == BANNER_SNOOZED && remain_s != s_banner_remain_s);
     if (!redraw) return;
-    led_hw_draw_banner(mode, count, remain_s);
+    led_hw_draw_banner(mode, count, remain_s, elapsed_s);
     s_banner_mode = mode;
     s_banner_count = count;
     s_banner_remain_s = remain_s;
+    s_banner_elapsed_s = elapsed_s;
 }
 
 #if CONFIG_HOMEHUB_LED_BACKEND_ESP32_2432S024_ILI9341
@@ -1850,9 +1935,11 @@ static void led_task(void *arg) {
         s_alert_dirty = false;
 #endif
 #if CONFIG_HOMEHUB_DISPLAY && CONFIG_HOMEHUB_LED_BACKEND_ESP32_2432S024_ILI9341
-        bool agent_busy = s_agent_busy;
-        bool agent_busy_dirty = s_agent_busy_dirty;
-        s_agent_busy_dirty = false;
+        bool agent_main = s_agent_main;
+        bool agent_side = s_agent_side;
+        led_agent_phase_t agent_phase = s_agent_phase;
+        bool agent_state_dirty = s_agent_state_dirty;
+        s_agent_state_dirty = false;
 #endif
         xSemaphoreGive(s_mutex);
         if (title_dirty) led_hw_set_title(title);
@@ -1860,7 +1947,8 @@ static void led_task(void *arg) {
         led_alert_step(alert_count, alert_dirty);
 #endif
 #if CONFIG_HOMEHUB_DISPLAY && CONFIG_HOMEHUB_LED_BACKEND_ESP32_2432S024_ILI9341
-        led_working_step(agent_busy, agent_busy_dirty);
+        led_working_step(agent_main, agent_side, agent_phase,
+                         agent_state_dirty);
 #endif
         xSemaphoreTake(s_mutex, portMAX_DELAY);
         bool bench_due = s_bench && esp_timer_get_time() - s_bench_cue_us >= BENCH_CUE_US;
@@ -2017,12 +2105,16 @@ void led_status_set_alert_count(int count) {
     xSemaphoreGive(s_mutex);
 }
 
-void led_status_set_agent_busy(bool busy) {
+void led_status_set_agent_state(bool main_busy, bool side_busy,
+                                led_agent_phase_t phase) {
     if (!s_mutex) return;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
-    if (busy != s_agent_busy) {
-        s_agent_busy = busy;
-        s_agent_busy_dirty = true;
+    if (main_busy != s_agent_main || side_busy != s_agent_side
+        || phase != s_agent_phase) {
+        s_agent_main = main_busy;
+        s_agent_side = side_busy;
+        s_agent_phase = phase;
+        s_agent_state_dirty = true;
     }
     xSemaphoreGive(s_mutex);
 }
@@ -2151,7 +2243,7 @@ void led_status_show_animation(void) {
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     s_title_dirty = true;
     s_alert_dirty = true;
-    s_agent_busy_dirty = true;
+    s_agent_state_dirty = true;
     xSemaphoreGive(s_mutex);
 #elif CONFIG_HOMEHUB_LED_BACKEND_MUSE && CONFIG_HOMEHUB_DISPLAY_COMMANDS
     muse_ui_image_hide();

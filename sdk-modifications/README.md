@@ -61,5 +61,5 @@ changed, laid out at their upstream-relative paths.
   `led_status_set_alert_count()` counterparts so those backends link
   (the busy setter itself lives in `led_status.c`). Note: the overlay as
   a whole currently targets the `led_status.c` display backends —
-  `approval_watch` also calls `led_status_set_agent_busy()`, which the
+  `approval_watch` also calls `led_status_set_agent_state()`, which the
   e-paper / matrix backends do not provide yet.

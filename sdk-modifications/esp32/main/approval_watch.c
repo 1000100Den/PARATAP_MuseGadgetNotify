@@ -57,8 +57,9 @@
  * anything else is work). sessions.updated carries one session's
  * record per change; a status of "running" marks that session busy,
  * but no closing update is sent, so side-session busy is held for
- * AW_SIDE_BUSY_MS from the last "running" update. The combined flag
- * goes to led_status_set_agent_busy(). task.status is not used: for
+ * AW_SIDE_BUSY_MS from the last "running" update. The two sources and
+ * the main session's phase go to led_status_set_agent_state().
+ * task.status is not used: for
  * the main session it duplicates agent.status, and tasks.updated
  * proved unrelated to agent execution in measurement.
  */
@@ -414,19 +415,23 @@ static void aw_struct_dump(aw_scan_t *s)
              s->key_count[2], s->key_count[3], s->badkeys, s->st_overflow ? " overflow" : "");
 }
 
-/* ---- The working indicator (stage E) ----------------------------------------
- * Two busy sources, combined by aw_busy_update(): the main session's
- * agent.status (exact, event-driven) and any other session's
- * sessions.updated "running" (held for AW_SIDE_BUSY_MS, since no closing
- * update is sent). Written by the scanner (session task) and read by the
- * watch task for the window lapse; the reported flag only ever moves
- * toward the recomputed value, so a race costs at most one watch tick. */
+/* ---- The working indicator (stage E; stage H adds the phase and the
+ * source split) --------------------------------------------------------------
+ * Two busy sources, reported by aw_busy_update(): the main session's
+ * agent.status (exact, event-driven, with its activity_code mapped to a
+ * display phase) and any other session's sessions.updated "running"
+ * (held for AW_SIDE_BUSY_MS, since no closing update is sent). Written
+ * by the scanner (session task) and read by the watch task for the
+ * window lapse; the reported state only ever moves toward the
+ * recomputed value, so a race costs at most one watch tick. */
 
 #define AW_SIDE_BUSY_MS 120000   /* side-session busy hold: 120 s */
 
 static volatile bool s_main_busy;
+static volatile led_agent_phase_t s_main_phase;
 static volatile int64_t s_side_until_ms;   /* esp_timer ms; 0 = none */
-static bool s_busy_reported;
+static bool s_rep_main, s_rep_side, s_rep_any;
+static led_agent_phase_t s_rep_phase;
 
 static bool aw_status_terminal(const char *st)
 {
@@ -435,14 +440,40 @@ static bool aw_status_terminal(const char *st)
            || !strcmp(st, "error") || !strcmp(st, "idle");
 }
 
+/* Map an agent.status activity_code onto the display vocabulary. Only
+ * called for codes already known not to be "online"/"idle"; anything
+ * unrecognised falls back to the generic WORKING. */
+static led_agent_phase_t aw_phase_from_code(const char *code)
+{
+    if (!strcmp(code, "responding"))  return LED_AGENT_PHASE_REPLYING;
+    if (!strcmp(code, "thinking"))    return LED_AGENT_PHASE_THINKING;
+    if (!strcmp(code, "researching")) return LED_AGENT_PHASE_RESEARCHING;
+    if (!strcmp(code, "planning"))    return LED_AGENT_PHASE_PLANNING;
+    if (!strcmp(code, "processing"))  return LED_AGENT_PHASE_PROCESSING;
+    if (!strcmp(code, "generating"))  return LED_AGENT_PHASE_GENERATING;
+    if (!strcmp(code, "executing"))   return LED_AGENT_PHASE_EXECUTING;
+    if (!strcmp(code, "listening"))   return LED_AGENT_PHASE_LISTENING;
+    if (!strcmp(code, "speaking"))    return LED_AGENT_PHASE_SPEAKING;
+    return LED_AGENT_PHASE_WORKING;
+}
+
 static void aw_busy_update(void)
 {
-    bool busy = s_main_busy
-                || (s_side_until_ms && esp_timer_get_time() / 1000 < s_side_until_ms);
-    if (busy != s_busy_reported) {
-        s_busy_reported = busy;
-        led_status_set_agent_busy(busy);
-        ESP_LOGI("DIAG", "busy: %s", busy ? "on" : "off");
+    bool side = s_side_until_ms
+                && esp_timer_get_time() / 1000 < s_side_until_ms;
+    led_agent_phase_t phase = s_main_busy ? s_main_phase
+                                          : LED_AGENT_PHASE_NONE;
+    if (s_main_busy != s_rep_main || side != s_rep_side
+        || phase != s_rep_phase) {
+        s_rep_main = s_main_busy;
+        s_rep_side = side;
+        s_rep_phase = phase;
+        led_status_set_agent_state(s_main_busy, side, phase);
+    }
+    bool any = s_main_busy || side;
+    if (any != s_rep_any) {
+        s_rep_any = any;
+        ESP_LOGI("DIAG", "busy: %s", any ? "on" : "off");
     }
 }
 
@@ -450,6 +481,7 @@ static void aw_busy_update(void)
 static void aw_busy_clear(void)
 {
     s_main_busy = false;
+    s_main_phase = LED_AGENT_PHASE_NONE;
     s_side_until_ms = 0;
     aw_busy_update();
 }
@@ -473,12 +505,19 @@ static void aw_line_done(aw_scan_t *s)
         if (!strcmp(s->event, "agent.status")) {
             /* The main session's activity: activity_code rules (the
              * SDK's own derivation), with the status fallback using the
-             * widest terminal set so a turn end cannot stick. */
+             * widest terminal set so a turn end cannot stick. Stage H:
+             * the code also picks the phase word for the working strip;
+             * the fallback has no code, so it uses the generic phase. */
             if (s->have_activity_code) {
                 s_main_busy = strcmp(s->activity_code, "online") != 0
                               && strcmp(s->activity_code, "idle") != 0;
+                s_main_phase = s_main_busy
+                    ? aw_phase_from_code(s->activity_code)
+                    : LED_AGENT_PHASE_NONE;
             } else if (s->have_status_str) {
                 s_main_busy = !aw_status_terminal(s->status_str);
+                s_main_phase = s_main_busy ? LED_AGENT_PHASE_WORKING
+                                           : LED_AGENT_PHASE_NONE;
             }
             aw_busy_update();
         }

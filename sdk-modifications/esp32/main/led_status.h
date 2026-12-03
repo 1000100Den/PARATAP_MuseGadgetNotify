@@ -49,11 +49,33 @@ void led_status_set_title(const char *title);
 // clear the banner at zero. Other backends ignore it. Any task.
 void led_status_set_alert_count(int count);
 
+// The main session's activity phase (stage H: fed by approval_watch from
+// agent.status's activity_code, mapped onto this fixed vocabulary;
+// unrecognised codes fall back to LED_AGENT_PHASE_WORKING). Only
+// meaningful while the main session is busy.
+typedef enum {
+    LED_AGENT_PHASE_NONE = 0,
+    LED_AGENT_PHASE_WORKING,
+    LED_AGENT_PHASE_REPLYING,
+    LED_AGENT_PHASE_THINKING,
+    LED_AGENT_PHASE_RESEARCHING,
+    LED_AGENT_PHASE_PLANNING,
+    LED_AGENT_PHASE_PROCESSING,
+    LED_AGENT_PHASE_GENERATING,
+    LED_AGENT_PHASE_EXECUTING,
+    LED_AGENT_PHASE_LISTENING,
+    LED_AGENT_PHASE_SPEAKING,
+} led_agent_phase_t;
+
 // Whether Muse is currently working (stage E: fed by approval_watch from
-// the /chat/subscribe status events). The ESP32-2432S024 backend shows
-// "WORKING" in the free rows under the top bar while it is true. Other
-// backends ignore it. Any task.
-void led_status_set_agent_busy(bool busy);
+// the /chat/subscribe status events; stage H adds the source split and
+// the phase). main_busy is the main session's agent.status; side_busy is
+// another session running (approval_watch holds it for 120 s after the
+// last "running" update). Display backends may show the phase word, the
+// source and how long the busy period has been running. Other backends
+// ignore it. Any task.
+void led_status_set_agent_state(bool main_busy, bool side_busy,
+                                led_agent_phase_t phase);
 
 // Display backends only: the screen size in pixels. Returns false without a
 // display.
