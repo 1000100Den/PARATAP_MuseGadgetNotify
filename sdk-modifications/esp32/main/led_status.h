@@ -77,6 +77,14 @@ typedef enum {
 void led_status_set_agent_state(bool main_busy, bool side_busy,
                                 led_agent_phase_t phase);
 
+// Stage I (ESP32-2432S024 only): the wired console's bench words for
+// the approval buzzer — "buzz_test", "buzz_sweep", "buzz_freq" and
+// "buzz_freq=<hz>". Returns true when the line was a buzzer word; the
+// reply text goes to out. Defined in led_status.c for the 024 backend;
+// other backends never see the words reach it.
+bool led_status_buzz_console_word(const char *line, char *out,
+                                  size_t out_len);
+
 // Display backends only: the screen size in pixels. Returns false without a
 // display.
 bool led_status_display_info(int *width, int *height);

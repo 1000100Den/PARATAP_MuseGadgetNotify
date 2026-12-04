@@ -71,6 +71,14 @@
 #include "muse_ui.h"
 #endif
 
+#if CONFIG_HOMEHUB_LED_BACKEND_ESP32_2432S024_ILI9341
+// Stage I buzzer: LEDC square-wave drive and the saved resonant
+// frequency (NVS).
+#include <stdlib.h>
+#include "driver/ledc.h"
+#include "nvs_flash.h"
+#endif
+
 static const char *TAG = "link.led";
 
 // Muse Home Link RGB LED: 3 channels, driven via LEDC PWM.
@@ -1223,6 +1231,244 @@ static void led_alert_step(int count, bool count_dirty) {
 }
 
 #if CONFIG_HOMEHUB_LED_BACKEND_ESP32_2432S024_ILI9341
+// Buzzer (stage I): a passive electromagnetic buzzer (12095, ~16 ohm,
+// presumed 3 V class from its coil resistance) wired to GPIO22 through
+// a lowside MOSFET with a flyback diode, driven by an LEDC square wave
+// at the unit's resonant frequency. The sound policy
+// (docs/notification-policy.md) mirrors the banner: two short beeps
+// when the pending count increases, a reminder every BUZZ_REMIND_S
+// while approvals stay pending and unsnoozed, silence while snoozed
+// (a tap silences the buzzer together with the banner; a count increase
+// releases both and beeps), and nothing when every approval resolves.
+// Nothing sounds at boot: the first count the policy step sees only
+// sets its baseline. The policy decisions are made in the LED task
+// (buzz_alert_step, next to led_alert_step, where the count and the
+// snooze state live). The waveform is played by a dedicated task: the
+// beep timing (80 ms) is finer than the LED loop, and the player owns
+// the LEDC channel. Bench words (buzz_test / buzz_sweep / buzz_freq)
+// come in through led_status_buzz_console_word().
+#define BUZZ_PIN            22
+#define BUZZ_LEDC_MODE      LEDC_LOW_SPEED_MODE
+#define BUZZ_LEDC_TIMER     LEDC_TIMER_1
+#define BUZZ_LEDC_CHANNEL   LEDC_CHANNEL_3
+#define BUZZ_RES_BITS       LEDC_TIMER_10_BIT
+#define BUZZ_DEFAULT_FREQ   2000
+#define BUZZ_MIN_FREQ       500
+#define BUZZ_MAX_FREQ       8000
+#define BUZZ_BEEP_ON_MS     80
+#define BUZZ_BEEP_GAP_MS    120
+#define BUZZ_REMIND_S       600
+#define BUZZ_SWEEP_FROM     1500
+#define BUZZ_SWEEP_TO       4000
+#define BUZZ_SWEEP_STEP     100
+#define BUZZ_SWEEP_HOLD_MS  300
+
+// Requests for the player task, set by the policy step, the touch task
+// (silence) and the console handler. Plain volatiles: each flag has a
+// single writer role, and a missed or doubled pattern is harmless.
+static volatile bool s_buzz_play_req;
+static volatile bool s_buzz_silence_req;
+static volatile bool s_buzz_sweep_req;
+static volatile int s_buzz_freq_req;          // 0 = none
+static volatile int s_buzz_freq_hz = BUZZ_DEFAULT_FREQ;
+
+// Touch task: a tap that starts a snooze also silences the buzzer.
+static void buzz_silence(void) {
+    s_buzz_silence_req = true;
+}
+
+// LED task only: the count at the previous step (-1 = no baseline yet)
+// and when the buzzer last sounded (the reminder anchor; 0 = never).
+static int s_buzz_last_count = -1;
+static int64_t s_buzz_last_sound_us = 0;
+
+static void buzz_alert_step(int count) {
+    int64_t now = esp_timer_get_time();
+    if (count == 0) {
+        s_buzz_last_count = 0;
+        s_buzz_last_sound_us = 0;
+        return;
+    }
+    if (s_buzz_last_count < 0) {
+        // First sight of a backlog (e.g. approvals already pending at
+        // boot): take it as the baseline and stay silent.
+        s_buzz_last_count = count;
+        s_buzz_last_sound_us = now;
+        return;
+    }
+    bool snoozed = false;
+    if (s_mutex) {
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        snoozed = s_snooze_until_us != 0 && now < s_snooze_until_us;
+        xSemaphoreGive(s_mutex);
+    }
+    if (count > s_buzz_last_count) {
+        // New approvals. led_alert_step() has just released an active
+        // snooze for this same increase, so an increase during a snooze
+        // beeps exactly once, here.
+        s_buzz_play_req = true;
+        s_buzz_last_sound_us = now;
+        ESP_LOGI("DIAG", "buzz: new pending (count %d)", count);
+    } else if (!snoozed && s_buzz_last_sound_us != 0
+               && now - s_buzz_last_sound_us
+                      >= (int64_t)BUZZ_REMIND_S * 1000000) {
+        s_buzz_play_req = true;
+        s_buzz_last_sound_us = now;
+        ESP_LOGI("DIAG", "buzz: reminder (count %d)", count);
+    }
+    s_buzz_last_count = count;
+}
+
+static void buzz_tone(bool on) {
+    if (on) {
+        ledc_set_duty(BUZZ_LEDC_MODE, BUZZ_LEDC_CHANNEL,
+                      1u << (BUZZ_RES_BITS - 1));   // 50%
+        ledc_update_duty(BUZZ_LEDC_MODE, BUZZ_LEDC_CHANNEL);
+    } else {
+        ledc_stop(BUZZ_LEDC_MODE, BUZZ_LEDC_CHANNEL, 0);
+    }
+}
+
+// Sleep in slices so a silence request lands within ~10 ms.
+static void buzz_wait_ms(int ms) {
+    while (ms > 0 && !s_buzz_silence_req) {
+        int slice = ms > 10 ? 10 : ms;
+        vTaskDelay(pdMS_TO_TICKS(slice));
+        ms -= slice;
+    }
+}
+
+static void buzz_play_pattern(void) {
+    for (int i = 0; i < 2 && !s_buzz_silence_req; i++) {
+        if (i > 0) buzz_wait_ms(BUZZ_BEEP_GAP_MS);
+        if (s_buzz_silence_req) break;
+        buzz_tone(true);
+        buzz_wait_ms(BUZZ_BEEP_ON_MS);
+        buzz_tone(false);
+    }
+}
+
+// Sweep the plausible resonance range, announcing each frequency on
+// the console; the listener notes the loudest. Restores the saved
+// frequency afterwards.
+static void buzz_run_sweep(void) {
+    int saved = s_buzz_freq_hz;
+    for (int f = BUZZ_SWEEP_FROM; f <= BUZZ_SWEEP_TO && !s_buzz_silence_req;
+         f += BUZZ_SWEEP_STEP) {
+        ledc_set_freq(BUZZ_LEDC_MODE, BUZZ_LEDC_TIMER, (uint32_t)f);
+        printf("@buzz sweep %d\n", f);
+        fflush(stdout);
+        buzz_tone(true);
+        buzz_wait_ms(BUZZ_SWEEP_HOLD_MS);
+        buzz_tone(false);
+        buzz_wait_ms(50);
+    }
+    ledc_set_freq(BUZZ_LEDC_MODE, BUZZ_LEDC_TIMER, (uint32_t)saved);
+    printf("@buzz sweep done\n");
+    fflush(stdout);
+}
+
+static void buzz_task(void *arg) {
+    (void)arg;
+    nvs_handle_t nv;
+    if (nvs_open("buzz", NVS_READONLY, &nv) == ESP_OK) {
+        int32_t f = 0;
+        if (nvs_get_i32(nv, "freq", &f) == ESP_OK
+            && f >= BUZZ_MIN_FREQ && f <= BUZZ_MAX_FREQ) {
+            s_buzz_freq_hz = (int)f;
+        }
+        nvs_close(nv);
+    }
+    ledc_timer_config_t timer = {
+        .speed_mode = BUZZ_LEDC_MODE,
+        .timer_num = BUZZ_LEDC_TIMER,
+        .duty_resolution = BUZZ_RES_BITS,
+        .freq_hz = (uint32_t)s_buzz_freq_hz,
+        .clk_cfg = LEDC_AUTO_CLK,
+    };
+    ledc_timer_config(&timer);
+    ledc_channel_config_t channel = {
+        .gpio_num = BUZZ_PIN,
+        .speed_mode = BUZZ_LEDC_MODE,
+        .channel = BUZZ_LEDC_CHANNEL,
+        .intr_type = LEDC_INTR_DISABLE,
+        .timer_sel = BUZZ_LEDC_TIMER,
+        .duty = 0,
+        .hpoint = 0,
+    };
+    ledc_channel_config(&channel);
+    ESP_LOGI("DIAG", "buzz: ready (GPIO %d, %d Hz)", BUZZ_PIN,
+             s_buzz_freq_hz);
+    while (1) {
+        if (s_buzz_silence_req) {
+            s_buzz_silence_req = false;
+            s_buzz_play_req = false;
+            s_buzz_sweep_req = false;
+            buzz_tone(false);
+        }
+        if (s_buzz_freq_req) {
+            int f = s_buzz_freq_req;
+            s_buzz_freq_req = 0;
+            if (ledc_set_freq(BUZZ_LEDC_MODE, BUZZ_LEDC_TIMER,
+                              (uint32_t)f) == ESP_OK) {
+                s_buzz_freq_hz = f;
+                if (nvs_open("buzz", NVS_READWRITE, &nv) == ESP_OK) {
+                    nvs_set_i32(nv, "freq", f);
+                    nvs_commit(nv);
+                    nvs_close(nv);
+                }
+                ESP_LOGI("DIAG", "buzz: freq %d Hz (saved)", f);
+            } else {
+                ESP_LOGW("DIAG", "buzz: freq %d Hz rejected", f);
+            }
+        }
+        if (s_buzz_sweep_req) {
+            s_buzz_sweep_req = false;
+            buzz_run_sweep();
+        } else if (s_buzz_play_req) {
+            s_buzz_play_req = false;
+            buzz_play_pattern();
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+
+static void buzz_start(void) {
+    xTaskCreate(buzz_task, "buzz", 4096, NULL, 1, NULL);
+}
+
+bool led_status_buzz_console_word(const char *line, char *out,
+                                  size_t out_len) {
+    if (!strcmp(line, "buzz_test")) {
+        s_buzz_play_req = true;
+        snprintf(out, out_len, "buzz test");
+        return true;
+    }
+    if (!strcmp(line, "buzz_sweep")) {
+        s_buzz_sweep_req = true;
+        snprintf(out, out_len, "buzz sweep start");
+        return true;
+    }
+    if (!strcmp(line, "buzz_freq")) {
+        snprintf(out, out_len, "buzz freq %d", s_buzz_freq_hz);
+        return true;
+    }
+    if (!strncmp(line, "buzz_freq=", 10)) {
+        int f = atoi(line + 10);
+        if (f < BUZZ_MIN_FREQ || f > BUZZ_MAX_FREQ) {
+            snprintf(out, out_len, "buzz freq error (range %d..%d)",
+                     BUZZ_MIN_FREQ, BUZZ_MAX_FREQ);
+            return true;
+        }
+        s_buzz_freq_req = f;
+        snprintf(out, out_len, "buzz freq %d", f);
+        return true;
+    }
+    return false;
+}
+#endif
+
+#if CONFIG_HOMEHUB_LED_BACKEND_ESP32_2432S024_ILI9341
 // Touch snooze input (stage C): this unit is the resistive (R) variant,
 // established on the bench with the touchprobe diagnostic (build log,
 // stage C): no I2C answer at 0x15, and PENIRQ (GPIO36) goes low while
@@ -1250,6 +1496,7 @@ static void snooze_on_tap(void) {
     } else {
         s_snooze_until_us = now + (int64_t)SNOOZE_DURATION_S * 1000000;
         s_snooze_last_count = s_alert_count;
+        buzz_silence();   // stage I: the tap silences the buzzer too
         ESP_LOGI("DIAG", "snooze: start (tap) pending=%d duration=%d s",
                  s_alert_count, SNOOZE_DURATION_S);
     }
@@ -1734,6 +1981,8 @@ static bool led_hw_init(void) {
 #if CONFIG_HOMEHUB_LED_BACKEND_ESP32_2432S024_ILI9341
     // Stage C: watch the touch PENIRQ for the tap-to-snooze input.
     touch_snooze_start();
+    // Stage I: the approval buzzer's player task (GPIO22, LEDC).
+    buzz_start();
 #endif
 
     ESP_LOGI(TAG, "LED status ready: " LCD_NAME " %dx%d display (BL=%d)",
@@ -1945,6 +2194,9 @@ static void led_task(void *arg) {
         if (title_dirty) led_hw_set_title(title);
 #if CONFIG_HOMEHUB_DISPLAY
         led_alert_step(alert_count, alert_dirty);
+#endif
+#if CONFIG_HOMEHUB_DISPLAY && CONFIG_HOMEHUB_LED_BACKEND_ESP32_2432S024_ILI9341
+        buzz_alert_step(alert_count);
 #endif
 #if CONFIG_HOMEHUB_DISPLAY && CONFIG_HOMEHUB_LED_BACKEND_ESP32_2432S024_ILI9341
         led_working_step(agent_main, agent_side, agent_phase,

@@ -47,9 +47,13 @@ changed, laid out at their upstream-relative paths.
   text are never stored or logged. See the build logs for the design.
 - `esp32/main/led_status.c` / `.h`: the ESP32-2432S024 display backend —
   the pending-approval banner (`PENDING: n`), the touch snooze (XPT2046
-  PENIRQ only), and the `WORKING` indicator row. This panel is BGR-ordered;
-  the banner's red is written as the raw stored value `0x1F00` for that
+  PENIRQ only), the `WORKING` indicator row, and the approval buzzer
+  (a passive buzzer on GPIO22 via LEDC, with its sound policy and the
+  `buzz_*` console bench words). This panel is BGR-ordered; the
+  banner's red is written as the raw stored value `0x1F00` for that
   reason (see build-log-stage-c.md).
+- `esp32/main/sdk_token_console.c`: one guarded branch in the console
+  command dispatcher for the buzzer bench words above (024 only).
 - `esp32/main/app.c`, `esp32/main/CMakeLists.txt`: start `approval_watch`
   and link it.
 - `esp32/main/noise_control.cpp`: session buffer rework so a large
