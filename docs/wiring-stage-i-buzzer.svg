@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 690" width="960" height="690" font-family="'Noto Sans CJK JP', 'Hiragino Sans', 'Yu Gothic', sans-serif">
+  <rect x="0" y="0" width="960" height="690" fill="#ffffff"/>
+
+  <text x="480" y="36" text-anchor="middle" font-size="20" font-weight="bold" fill="#1a1a1a">段階I ブザー配線模式図</text>
+  <text x="480" y="60" text-anchor="middle" font-size="12" fill="#555555">ESP32-2432S024 ＋ 12095 電磁ブザー（受動型）／電源は基板の 3.3V（5V 不可）</text>
+
+  <!-- Board -->
+  <rect x="40" y="90" width="180" height="430" fill="#eef2f5" stroke="#333333" stroke-width="1.5"/>
+  <text x="130" y="122" text-anchor="middle" font-size="14" font-weight="bold" fill="#1a1a1a">ESP32-2432S024</text>
+  <text x="130" y="142" text-anchor="middle" font-size="11" fill="#555555">（基板）</text>
+  <text x="208" y="155" text-anchor="end" font-size="13" fill="#1a1a1a">3.3V</text>
+  <text x="208" y="315" text-anchor="end" font-size="13" fill="#1a1a1a">GPIO22</text>
+  <text x="208" y="330" text-anchor="end" font-size="10" fill="#555555">(P3/CN1)</text>
+  <text x="208" y="475" text-anchor="end" font-size="13" fill="#1a1a1a">GND</text>
+  <circle cx="220" cy="150" r="4" fill="#1a1a1a"/>
+  <circle cx="220" cy="310" r="4" fill="#1a1a1a"/>
+  <circle cx="220" cy="470" r="4" fill="#1a1a1a"/>
+
+  <g stroke="#1a1a1a" stroke-width="2" fill="none">
+    <!-- 3.3V rail -->
+    <line x1="220" y1="150" x2="320" y2="150"/>
+    <line x1="384" y1="150" x2="895" y2="150"/>
+    <!-- buzzer leads -->
+    <line x1="720" y1="150" x2="720" y2="196"/>
+    <line x1="720" y1="264" x2="720" y2="380"/>
+    <!-- diode leads -->
+    <line x1="860" y1="150" x2="860" y2="196"/>
+    <line x1="860" y1="226" x2="860" y2="340"/>
+    <line x1="860" y1="340" x2="720" y2="340"/>
+    <!-- gate path -->
+    <line x1="220" y1="310" x2="330" y2="310"/>
+    <line x1="394" y1="310" x2="560" y2="310"/>
+    <line x1="560" y1="310" x2="560" y2="435"/>
+    <line x1="560" y1="435" x2="630" y2="435"/>
+    <!-- pull-down -->
+    <line x1="560" y1="435" x2="560" y2="455"/>
+    <line x1="560" y1="511" x2="560" y2="560"/>
+    <!-- board GND to rail -->
+    <line x1="220" y1="470" x2="300" y2="470"/>
+    <line x1="300" y1="470" x2="300" y2="560"/>
+    <!-- GND rail -->
+    <line x1="300" y1="560" x2="895" y2="560"/>
+    <!-- source to rail -->
+    <line x1="720" y1="490" x2="720" y2="560"/>
+    <!-- optional capacitor leads -->
+    <line x1="895" y1="150" x2="895" y2="296"/>
+    <line x1="895" y1="308" x2="895" y2="560"/>
+  </g>
+
+  <!-- 100 ohm series resistor (first test) -->
+  <rect x="320" y="140" width="64" height="20" fill="#ffffff" stroke="#1a1a1a" stroke-width="2"/>
+  <text x="352" y="128" text-anchor="middle" font-size="13" fill="#1a1a1a">100Ω</text>
+  <text x="352" y="180" text-anchor="middle" font-size="10" fill="#555555">初回テスト用</text>
+
+  <!-- Buzzer -->
+  <circle cx="720" cy="230" r="34" fill="#ffffff" stroke="#1a1a1a" stroke-width="2"/>
+  <text x="720" y="222" text-anchor="middle" font-size="15" font-weight="bold" fill="#1a1a1a">+</text>
+  <text x="720" y="254" text-anchor="middle" font-size="15" font-weight="bold" fill="#1a1a1a">−</text>
+  <text x="720" y="292" text-anchor="middle" font-size="12" fill="#1a1a1a">12095 ブザー</text>
+
+  <!-- Flyback diode (cathode bar at top) -->
+  <line x1="840" y1="196" x2="880" y2="196" stroke="#1a1a1a" stroke-width="4"/>
+  <polygon points="860,200 842,226 878,226" fill="#ffffff" stroke="#1a1a1a" stroke-width="2"/>
+  <text x="848" y="290" text-anchor="end" font-size="11" fill="#1a1a1a">整流ダイオード</text>
+  <text x="848" y="307" text-anchor="end" font-size="10" fill="#555555">1N4007 / 1N4001</text>
+  <text x="848" y="324" text-anchor="end" font-size="10" fill="#555555">帯＝カソード（上）</text>
+
+  <!-- Junction dots -->
+  <circle cx="720" cy="150" r="4" fill="#1a1a1a"/>
+  <circle cx="860" cy="150" r="4" fill="#1a1a1a"/>
+  <circle cx="720" cy="340" r="4" fill="#1a1a1a"/>
+  <circle cx="560" cy="435" r="4" fill="#1a1a1a"/>
+  <circle cx="720" cy="560" r="4" fill="#1a1a1a"/>
+  <circle cx="895" cy="150" r="4" fill="#1a1a1a"/>
+  <circle cx="895" cy="560" r="4" fill="#1a1a1a"/>
+
+  <!-- FET -->
+  <rect x="630" y="380" width="180" height="110" fill="#fdf6e3" stroke="#333333" stroke-width="1.5"/>
+  <text x="720" y="428" text-anchor="middle" font-size="15" font-weight="bold" fill="#1a1a1a">IRF520N</text>
+  <text x="720" y="448" text-anchor="middle" font-size="11" fill="#555555">(TO-220)</text>
+  <text x="706" y="374" text-anchor="end" font-size="13" fill="#1a1a1a">D</text>
+  <text x="624" y="428" text-anchor="end" font-size="13" fill="#1a1a1a">G</text>
+  <text x="706" y="518" text-anchor="end" font-size="13" fill="#1a1a1a">S</text>
+
+  <!-- Gate resistor -->
+  <rect x="330" y="300" width="64" height="20" fill="#ffffff" stroke="#1a1a1a" stroke-width="2"/>
+  <text x="362" y="290" text-anchor="middle" font-size="13" fill="#1a1a1a">1kΩ</text>
+  <text x="362" y="340" text-anchor="middle" font-size="10" fill="#555555">ゲート抵抗</text>
+
+  <!-- Pull-down resistor (vertical) -->
+  <rect x="550" y="455" width="20" height="56" fill="#ffffff" stroke="#1a1a1a" stroke-width="2"/>
+  <text x="580" y="480" font-size="13" fill="#1a1a1a">10kΩ</text>
+  <text x="580" y="497" font-size="10" fill="#555555">プルダウン</text>
+
+  <!-- GND label and symbol -->
+  <text x="316" y="552" font-size="12" fill="#1a1a1a">GND</text>
+  <line x1="720" y1="560" x2="720" y2="572" stroke="#1a1a1a" stroke-width="2"/>
+  <line x1="704" y1="572" x2="736" y2="572" stroke="#1a1a1a" stroke-width="2"/>
+  <line x1="710" y1="580" x2="730" y2="580" stroke="#1a1a1a" stroke-width="2"/>
+  <line x1="715" y1="588" x2="725" y2="588" stroke="#1a1a1a" stroke-width="2"/>
+
+  <!-- Optional electrolytic capacitor -->
+  <line x1="872" y1="296" x2="918" y2="296" stroke="#1a1a1a" stroke-width="3"/>
+  <line x1="872" y1="308" x2="918" y2="308" stroke="#1a1a1a" stroke-width="3"/>
+  <text x="924" y="302" font-size="12" fill="#1a1a1a">+</text>
+  <text x="886" y="424" text-anchor="end" font-size="10" fill="#555555">電解 100µF</text>
+  <text x="886" y="441" text-anchor="end" font-size="10" fill="#555555">（任意）</text>
+
+  <!-- Notes -->
+  <text x="40" y="624" font-size="11.5" fill="#333333">・IRF520N は印字面を正面に見て左から G／D／S（タブ＝ドレイン）</text>
+  <text x="40" y="644" font-size="11.5" fill="#333333">・ダイオードはブザーと並列に。帯のある側（カソード）を 3.3V 側へ</text>
+  <text x="40" y="664" font-size="11.5" fill="#333333">・GPIO22 のピン位置は公開ピンアウトで確認し、GND ピンを導通で確定してから数える</text>
+  <text x="40" y="684" font-size="11.5" fill="#333333">・100Ω は初回テスト用。音量と発熱を見ながら 10Ω → なし へ段階的に下げる</text>
+</svg>
